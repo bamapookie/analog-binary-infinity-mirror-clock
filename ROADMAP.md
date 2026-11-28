@@ -35,7 +35,7 @@ isn't lost again. Items are grouped into tracks; tracks can progress in parallel
 - [x] Move dev sketches out of `test/` (reserved for unit tests) into `examples/`.
 - [x] Add dual licensing (MIT firmware + CERN-OHL-S hardware).
 - [x] Add continuous integration that builds the firmware with PlatformIO.
-- [ ] Pin `lib_deps` and platform versions for reproducible builds.
+- [x] Pin `lib_deps` and platform versions for reproducible builds.
 - [ ] **Produce manufacturing outputs for the existing board** so it can be sent
       to a PCBA service without a home shop: export Gerbers + drill, an
       assembly-house BOM, and a centroid/pick-and-place (CPL) file from the EAGLE
