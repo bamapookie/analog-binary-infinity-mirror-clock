@@ -170,6 +170,7 @@ uint32_t pacedMillisOfDay(const TimeSnapshot& snapshot, int offsetMinutes) {
 Timekeeper::Timekeeper()
     : valid_(false),
       ppsSeen_(false),
+      tickOnEdge_(false),
       utcMinute_(0),
       second_(0),
       tickMillis_(0),
@@ -221,16 +222,29 @@ void Timekeeper::onPps(uint32_t nowMillis) {
   if (!valid_) {
     return;
   }
-  // Snap the start of the second to this edge. Rounding to the nearest second
-  // absorbs the drift of the MCU oscillator and steps over any missed edges; an
-  // edge that rounds to zero is a glitch or a duplicate and is ignored.
+  // Snap the start of the second to this edge.
   const uint32_t elapsed = nowMillis - tickMillis_;
-  const uint32_t seconds = (elapsed + 500) / 1000;
-  if (seconds == 0) {
-    return;
+  uint32_t seconds;
+  if (tickOnEdge_) {
+    // The last tick was an edge too: round to the nearest second, which
+    // absorbs the drift of the MCU oscillator and steps over missed edges. An
+    // edge that rounds to zero is a glitch or a duplicate and is ignored.
+    seconds = (elapsed + 500) / 1000;
+    if (seconds == 0) {
+      return;
+    }
+  } else {
+    // The last tick was pinned to a label's arrival, which is some unknown
+    // fraction of a second after the second it named began. This edge is
+    // therefore the start of the next whole second, however soon it comes.
+    seconds = (elapsed + 999) / 1000;
+    if (seconds == 0) {
+      seconds = 1;
+    }
   }
   advanceSeconds(seconds);
   tickMillis_ = nowMillis;
+  tickOnEdge_ = true;
 }
 
 bool Timekeeper::onTimeLabel(EpochSeconds utcMinute, uint8_t second, uint32_t nowMillis, uint32_t labelAgeMillis) {
@@ -242,7 +256,8 @@ bool Timekeeper::onTimeLabel(EpochSeconds utcMinute, uint8_t second, uint32_t no
   // The instant the label describes: the last PPS edge if it is fresh,
   // otherwise our best guess from when the label was produced.
   uint32_t reference = nowMillis - labelAgeMillis;
-  if (ppsSeen_ && (uint32_t)(nowMillis - lastPpsMillis_) < kPpsFreshMillis) {
+  const bool onEdge = ppsSeen_ && (uint32_t)(nowMillis - lastPpsMillis_) < kPpsFreshMillis;
+  if (onEdge) {
     reference = lastPpsMillis_;
   }
 
@@ -271,6 +286,7 @@ bool Timekeeper::onTimeLabel(EpochSeconds utcMinute, uint8_t second, uint32_t no
   utcMinute_ = utcMinute;
   second_ = second;
   tickMillis_ = reference;
+  tickOnEdge_ = onEdge;
   if (second_ >= secondsInMinute(utcMinute_)) {
     // e.g. a label of :59 in a 59-second minute, or :60 with no leap announced:
     // roll it into the next minute.
@@ -303,6 +319,12 @@ TimeSnapshot Timekeeper::snapshot(uint32_t nowMillis) const {
   result.valid = valid_;
   result.utcMinute = utcMinute_;
   result.secondsInMinute = secondsInMinute(utcMinute_);
+  result.millisIntoMinute = 0;
+  if (!valid_) {
+    // Nothing to compute, and the tick may be arbitrarily stale: do not walk
+    // forward from it (this runs with interrupts masked).
+    return result;
+  }
   uint32_t elapsed = nowMillis - tickMillis_;
   if (elapsed >= 0x80000000UL) {
     elapsed = 0;  // asked about an instant just before the last tick

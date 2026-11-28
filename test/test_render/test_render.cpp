@@ -224,14 +224,18 @@ void test_slew_toward(void) {
   TEST_ASSERT_EQUAL_UINT32(110, slewToward(100, 200, 10));    // clockwise
   TEST_ASSERT_EQUAL_UINT32(200, slewToward(100, 200, 100));   // arrives exactly
   TEST_ASSERT_EQUAL_UINT32(200, slewToward(100, 200, 5000));  // never overshoots
-  TEST_ASSERT_EQUAL_UINT32(190, slewToward(200, 100, 10));    // anticlockwise is shorter
+  TEST_ASSERT_EQUAL_UINT32(190, slewToward(200, 100, 10));    // a little behind: step back
   TEST_ASSERT_EQUAL_UINT32(100, slewToward(200, 100, 100));
   // Across the top in both directions.
   TEST_ASSERT_EQUAL_UINT32(5, slewToward(0xFFFFFFF0UL, 50, 21));
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFBUL, slewToward(16, 0xFFFFFF00UL, 21));
-  // Exactly opposite: go clockwise.
+  // Opposite, or nearly: go clockwise, even when back would be a hair shorter.
   TEST_ASSERT_EQUAL_UINT32(kHalfTurn + 10, slewToward(kHalfTurn, 0, 10));
   TEST_ASSERT_EQUAL_UINT32(10, slewToward(0, kHalfTurn, 10));
+  TEST_ASSERT_EQUAL_UINT32(kHalfTurn - 90, slewToward(kHalfTurn - 100, 0, 10));
+  // A quarter turn behind or more: clockwise the long way. Just under: back.
+  TEST_ASSERT_EQUAL_UINT32(kQuarterTurn + 10, slewToward(kQuarterTurn, 0, 10));
+  TEST_ASSERT_EQUAL_UINT32(kQuarterTurn - 11, slewToward(kQuarterTurn - 1, 0, 10));
   // A zero step holds still.
   TEST_ASSERT_EQUAL_UINT32(100, slewToward(100, 200, 0));
 }
@@ -493,7 +497,7 @@ void test_face_sweeps_from_flash_to_time_without_jumping(void) {
     }
   }
   TEST_ASSERT_TRUE(settled);        // every hand arrives...
-  TEST_ASSERT_TRUE(now <= 3100);    // ...within half a turn at one turn per six seconds
+  TEST_ASSERT_TRUE(now <= 4600);    // ...within 3/4 turn at one turn per six seconds
   TEST_ASSERT_TRUE(canvas.guardsIntact());
 }
 
@@ -549,6 +553,30 @@ void test_face_hands_never_jump_across_the_hour_or_midnight(void) {
     TEST_ASSERT_EQUAL_UINT32(Face::hourTarget(r, 9980), face.hourPhase(r));
   }
   TEST_ASSERT_TRUE(canvas.guardsIntact());
+}
+
+void test_face_cut_short_hand_sweeps_clockwise(void) {
+  // The 8-minute hand ends the hour a hair short of the bottom and must carry
+  // on round to the top, never back the way it came.
+  Face face(defaultFaceSpec());
+  Canvas canvas;
+  uint32_t now = 0;
+  face.snap();
+  face.renderTime(timeOfDay(4, 59, 59), now, canvas.pixels());
+  Turn previous = face.minutePhase(2);
+  TEST_ASSERT_TRUE(previous < kHalfTurn && previous > kHalfTurn - kHalfTurn / 100);
+  uint32_t travelled = 0;
+  for (uint32_t time = timeOfDay(4, 59, 59) + 20; time <= timeOfDay(5, 0, 5); time += 20) {
+    now += 20;
+    face.renderTime(time, now, canvas.pixels());
+    const uint32_t step = face.minutePhase(2) - previous;  // clockwise movement
+    TEST_ASSERT_TRUE(step < kHalfTurn / 50);               // forwards, and not far
+    travelled += step;
+    previous = face.minutePhase(2);
+  }
+  // Half a turn, plus the five seconds of normal motion after the hour.
+  TEST_ASSERT_EQUAL_UINT32(Face::minuteTarget(2, timeOfDay(5, 0, 5)), face.minutePhase(2));
+  TEST_ASSERT_TRUE(travelled > kHalfTurn && travelled < kHalfTurn + kHalfTurn / 10);
 }
 
 void test_face_seconds_off_draws_no_seconds(void) {
@@ -688,6 +716,7 @@ int main(int, char**) {
   RUN_TEST(test_face_no_signal_flashes_twelve);
   RUN_TEST(test_face_sweeps_from_flash_to_time_without_jumping);
   RUN_TEST(test_face_hands_never_jump_across_the_hour_or_midnight);
+  RUN_TEST(test_face_cut_short_hand_sweeps_clockwise);
   RUN_TEST(test_face_seconds_off_draws_no_seconds);
   RUN_TEST(test_face_seconds_ripple_shows_binary_seconds);
   RUN_TEST(test_face_seconds_hands);

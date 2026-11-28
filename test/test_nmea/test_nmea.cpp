@@ -284,6 +284,10 @@ void test_link_settles_once_time_arrives(void) {
   TEST_ASSERT_EQUAL(GpsLink::kRecover, link.poll(0));
   link.onSentence(500);  // acknowledgements start arriving
   TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(600));
+  // The module is demonstrably listening now: the configuration is repeated
+  // once, in case the copy sent right after the baud change was lost.
+  TEST_ASSERT_EQUAL(GpsLink::kConfigure, link.poll(1000));
+  TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(1001));
   link.onSentence(2500);
   link.onTimeSentence(2500);
   TEST_ASSERT_TRUE(link.healthy(2600));
@@ -299,6 +303,21 @@ void test_link_settles_once_time_arrives(void) {
   link.onTimeSentence(602500);
   TEST_ASSERT_EQUAL(GpsLink::kQueryLeap, link.poll(602600));  // ten minutes on
   TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(602601));
+}
+
+void test_link_repeats_configuration_even_if_default_output_looks_healthy(void) {
+  // After the baud change the configuration is lost, and the module starts
+  // its default 1 Hz output, RMC included. That must not pass for "configured".
+  GpsLink link;
+  TEST_ASSERT_EQUAL(GpsLink::kRecover, link.poll(0));
+  link.onSentence(300);
+  link.onTimeSentence(300);
+  TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(400));
+  TEST_ASSERT_EQUAL(GpsLink::kConfigure, link.poll(1000));
+  link.onSentence(1300);
+  link.onTimeSentence(1300);
+  TEST_ASSERT_EQUAL(GpsLink::kQueryLeap, link.poll(1400));
+  TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(1500));
 }
 
 void test_link_reconfigures_a_module_sending_the_wrong_sentences(void) {
@@ -333,10 +352,13 @@ void test_link_notices_a_module_that_restarts(void) {
   TEST_ASSERT_EQUAL(GpsLink::kRecover, link.poll(35100));
   TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(36000));
   TEST_ASSERT_EQUAL(GpsLink::kRecover, link.poll(37100));
-  // Back again: the leap query is repeated because the module lost its state.
+  // Back again: the configuration is confirmed, then the leap query repeated
+  // because the module lost its state.
   link.onSentence(38000);
   link.onTimeSentence(38000);
-  TEST_ASSERT_EQUAL(GpsLink::kQueryLeap, link.poll(38010));
+  TEST_ASSERT_EQUAL(GpsLink::kNone, link.poll(38010));
+  TEST_ASSERT_EQUAL(GpsLink::kConfigure, link.poll(38100));
+  TEST_ASSERT_EQUAL(GpsLink::kQueryLeap, link.poll(38110));
 }
 
 void test_link_survives_millis_wraparound(void) {
@@ -371,6 +393,7 @@ int main(int, char**) {
   RUN_TEST(test_pending_leap_second_rejects_inconsistent_data);
   RUN_TEST(test_link_recovers_a_silent_module);
   RUN_TEST(test_link_settles_once_time_arrives);
+  RUN_TEST(test_link_repeats_configuration_even_if_default_output_looks_healthy);
   RUN_TEST(test_link_reconfigures_a_module_sending_the_wrong_sentences);
   RUN_TEST(test_link_notices_a_module_that_restarts);
   RUN_TEST(test_link_survives_millis_wraparound);

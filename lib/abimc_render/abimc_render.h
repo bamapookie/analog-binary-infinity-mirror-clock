@@ -74,6 +74,7 @@ int computeHand(int width, long offset, long long period, int pixels, unsigned l
 // bottom, and it wraps naturally at 2^32. Hands turn clockwise.
 typedef uint32_t Turn;
 const Turn kHalfTurn = 0x80000000UL;
+const Turn kQuarterTurn = 0x40000000UL;
 
 // Where a hand that revolves once per `period` points, `elapsed` units into a
 // cycle of `cycleLength` units (0 <= elapsed < cycleLength; all three in the
@@ -89,11 +90,12 @@ const Turn kHalfTurn = 0x80000000UL;
 //
 // If the final revolution is cut off at or before the bottom there is nothing
 // to speed up: the hand ends the cycle part-way round and the next cycle starts
-// at the top. Face covers that gap with a capped-speed slew.
+// at the top. Face covers that gap with a capped-speed clockwise slew.
 Turn cyclePhase(uint64_t elapsed, uint64_t cycleLength, uint64_t period);
 
-// Move `current` toward `target` by at most `maxStep`, taking the shorter way
-// round (clockwise when the two ways are equal). Returns the new position.
+// Move `current` toward `target` by at most `maxStep`. Hands are clocks: they
+// go clockwise, and only step back when the target is less than a quarter turn
+// behind (a small correction). Returns the new position.
 Turn slewToward(Turn current, Turn target, uint32_t maxStep);
 
 // ---------------------------------------------------------------------------

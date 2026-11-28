@@ -137,6 +137,7 @@ class GpsLink {
   // lost after missing two of them.
   static const uint32_t kTimeoutMillis = 25000;
   static const uint32_t kRecoverRetryMillis = 2000;
+  static const uint32_t kConfirmDelayMillis = 1000;   // recover -> repeat configuration
   static const uint32_t kConfigureRetryMillis = 15000;
   static const uint32_t kLeapQueryMillis = 10UL * 60UL * 1000UL;
 
@@ -159,6 +160,7 @@ class GpsLink {
   bool everTimed_;
   bool everActed_;
   bool everQueried_;
+  bool confirmPending_;
   uint32_t lastSentenceMillis_;
   uint32_t lastTimeMillis_;
   uint32_t lastActionMillis_;

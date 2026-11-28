@@ -85,11 +85,11 @@ Turn slewToward(Turn current, Turn target, uint32_t maxStep) {
   if (ahead == 0) {
     return current;
   }
-  if (ahead <= kHalfTurn) {
-    return ahead <= maxStep ? target : current + maxStep;
-  }
   const uint32_t behind = current - target;  // distance going anticlockwise
-  return behind <= maxStep ? target : current - maxStep;
+  if (behind < kQuarterTurn) {
+    return behind <= maxStep ? target : current - maxStep;
+  }
+  return ahead <= maxStep ? target : current + maxStep;
 }
 
 // ---------------------------------------------------------------------------

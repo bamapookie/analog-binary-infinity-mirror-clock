@@ -293,6 +293,7 @@ GpsLink::GpsLink()
       everTimed_(false),
       everActed_(false),
       everQueried_(false),
+      confirmPending_(false),
       lastSentenceMillis_(0),
       lastTimeMillis_(0),
       lastActionMillis_(0),
@@ -320,7 +321,20 @@ GpsLink::Action GpsLink::poll(uint32_t nowMillis) {
       everActed_ = true;
       lastActionMillis_ = nowMillis;
       everQueried_ = false;  // the module probably restarted; ask again once it is back
+      confirmPending_ = true;
       return kRecover;
+    }
+    return kNone;
+  }
+  if (confirmPending_) {
+    // The module answered after a recovery. The configuration that went out
+    // straight after the baud change may have been lost while its UART was
+    // restarting -- and its default output would still look healthy -- so send
+    // it once more now that it is demonstrably listening.
+    if (sinceAction >= kConfirmDelayMillis) {
+      confirmPending_ = false;
+      lastActionMillis_ = nowMillis;
+      return kConfigure;
     }
     return kNone;
   }

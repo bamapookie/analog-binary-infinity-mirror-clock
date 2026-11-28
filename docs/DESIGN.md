@@ -60,7 +60,9 @@ their bit is 0, so they are left to the next rule.
 
 Every hand is moved toward its target at no more than `maxHandSpeed` (one turn
 in six seconds by default; the fastest hour or minute hand normally takes two
-minutes), by the shorter way round, clockwise on a tie. In steady state the hand
+minutes). It goes clockwise, like a clock; it only steps back when the target
+is less than a quarter turn behind, which is what a small time correction
+looks like. In steady state the hand
 is simply on its target. The cap only shows when the target itself jumps:
 
 - the first time fix after power-on (hands sweep from the flashed 12:00),
@@ -117,8 +119,13 @@ and on a ring the hour hand, seconds and minute hand sit at offsets 0, 96 and
   stepped over; a glitch that rounds to zero seconds is ignored.
 - A label that agrees with the clock changes nothing. One that disagrees resets
   it (and the hands slew).
-- With no PPS, labels are pinned to their arrival time instead. With nothing at
-  all, the clock free-runs on the MCU's millisecond counter.
+- With no PPS, labels are pinned to their arrival time instead (so the clock
+  runs a fraction of a second late); the first PPS edge to return is taken as
+  the start of the next second. With nothing at all, the clock free-runs on the
+  MCU's millisecond counter.
+- A label is accepted whether or not the receiver has a fix, as long as its date
+  is plausible: a module with a backup battery knows the time before it knows
+  where it is.
 - After six hours of hearing nothing from the time source, the clock declares
   itself unset and returns to the 12:00 flash.
 
@@ -132,7 +139,7 @@ and on a ring the hour hand, seconds and minute hand sit at offsets 0, 96 and
 - `GpsLink` supervises the module. When nothing intelligible has arrived it has
   the firmware send the baud-rate command at the module's power-on rate (9600),
   return to 115200 and send the configuration, every two seconds until the
-  module answers. The MediaTek baud setting is not saved across a power cycle,
+  module answers, then send the configuration once more to be sure it landed. The MediaTek baud setting is not saved across a power cycle,
   and the module boots more slowly than the MCU; this is what used to require a
   manual reset after a cold start
   ([#3](https://github.com/bamapookie/analog-binary-infinity-mirror-clock/issues/3)).

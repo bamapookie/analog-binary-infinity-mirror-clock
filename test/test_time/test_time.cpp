@@ -271,6 +271,44 @@ void test_keeper_ignores_pps_glitch(void) {
   TEST_ASSERT_EQUAL_UINT32(11000, k.snapshot(1000).millisIntoMinute);
 }
 
+void test_keeper_reacquires_pps_after_running_on_labels(void) {
+  // No PPS at first: the label for :10 arrives 600 ms into that second and is
+  // pinned there. When PPS appears, its first edge (400 ms later) is the start
+  // of :11 even though less than half a second has passed on our count.
+  Timekeeper k;
+  k.onTimeLabel(kMinute, 10, 5600);
+  k.onPps(6000);
+  TEST_ASSERT_EQUAL_UINT32(11000, k.snapshot(6000).millisIntoMinute);
+  k.onPps(7000);
+  TEST_ASSERT_EQUAL_UINT32(12000, k.snapshot(7000).millisIntoMinute);
+  // From then on edges are rounded as usual, so a bounce is still ignored.
+  k.onPps(7050);
+  TEST_ASSERT_EQUAL_UINT32(12100, k.snapshot(7100).millisIntoMinute);
+  // The same after a long stretch on labels alone, kept tidy by maintain().
+  Timekeeper k2;
+  k2.onTimeLabel(kMinute, 0, 300);
+  for (uint32_t t = 300; t <= 30300; t += 500) {
+    k2.maintain(t);
+  }
+  k2.onPps(31000);  // the true start of :31
+  TEST_ASSERT_EQUAL_UINT32(31000, k2.snapshot(31000).millisIntoMinute);
+}
+
+void test_keeper_snapshot_is_cheap_and_empty_when_unset(void) {
+  // Unset from power-on, and unset again after holdover with a very stale tick:
+  // either way the snapshot is just "not valid".
+  Timekeeper k;
+  TimeSnapshot s = k.snapshot(0xF0000000UL);
+  TEST_ASSERT_FALSE(s.valid);
+  TEST_ASSERT_EQUAL_UINT32(0, s.millisIntoMinute);
+  k.setHoldoverMillis(1000);
+  k.onTimeLabel(kMinute, 0, 0);
+  k.maintain(2000);
+  s = k.snapshot(0x7FFFFFFFUL);
+  TEST_ASSERT_FALSE(s.valid);
+  TEST_ASSERT_EQUAL_INT64(kMinute, s.utcMinute);
+}
+
 void test_keeper_agreeing_label_is_a_no_op(void) {
   Timekeeper k;
   k.onPps(0);
@@ -495,6 +533,8 @@ int main(int, char**) {
   RUN_TEST(test_keeper_tracks_pps_despite_oscillator_drift);
   RUN_TEST(test_keeper_steps_over_missed_pps_edges);
   RUN_TEST(test_keeper_ignores_pps_glitch);
+  RUN_TEST(test_keeper_reacquires_pps_after_running_on_labels);
+  RUN_TEST(test_keeper_snapshot_is_cheap_and_empty_when_unset);
   RUN_TEST(test_keeper_agreeing_label_is_a_no_op);
   RUN_TEST(test_keeper_agreeing_label_at_minute_boundary);
   RUN_TEST(test_keeper_disagreeing_label_resets_clock);

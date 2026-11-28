@@ -154,6 +154,7 @@ class Timekeeper {
 
   bool valid_;
   bool ppsSeen_;
+  bool tickOnEdge_;            // tickMillis_ is a PPS edge, not a label's arrival
   EpochSeconds utcMinute_;     // start of the minute containing the last tick
   uint8_t second_;             // second of that minute at the last tick
   uint32_t tickMillis_;        // millis() at the start of that second
