@@ -4,9 +4,11 @@ Plans, parts, and code for building your very own clock that no one can read. (E
 
 > **Status:** Resurrecting an abandoned build. The firmware targets an Adafruit
 > ItsyBitsy M4 (SAMD51) driving six APA102/DotStar rings, disciplined by a GPS
-> module so it never needs to be set. See [`ROADMAP.md`](ROADMAP.md) for what's
-> planned next (library extraction, a desk-sized revision, and magnet-based
-> configuration). Project boards on [CADLAB.io](https://cadlab.io/project/2407).
+> module so it never needs to be set. [`docs/DESIGN.md`](docs/DESIGN.md) explains
+> how to read the clock and how it behaves; [`docs/simulator.html`](docs/simulator.html)
+> shows it running in a browser; [`ROADMAP.md`](ROADMAP.md) lists what's next (a
+> desk-sized revision and magnet-based configuration). Project boards on
+> [CADLAB.io](https://cadlab.io/project/2407).
 
 ## The Concept
 
@@ -190,10 +192,14 @@ the time libraries used in Arduino environments also ignore this, and make no at
 
 ## Repository Layout
 
-- `src/` — the clock firmware (`main.cpp`).
-- `lib/` — project libraries: board pin maps (`abimc_pcb`) and GPS command sets (`xa1110`, `mtk33x9`).
+- `src/` — the clock firmware (`main.cpp`): pins, serial port, interrupt and LEDs, nothing else.
+- `lib/` — everything with behaviour, as host-testable libraries: `abimc_time` (timekeeping, time zones),
+  `abimc_nmea` (GPS sentences and link supervision), `abimc_render` (the hands), `abimc_config` (settings);
+  plus board pin maps (`abimc_pcb`) and GPS command sets (`xa1110`, `mtk33x9`).
+- `test/` — unit tests for those libraries, run on a PC.
+- `tools/simulator/` — builds the libraries to WebAssembly for [`docs/simulator.html`](docs/simulator.html).
+- `docs/` — [`DESIGN.md`](docs/DESIGN.md) and the built simulator.
 - `examples/` — standalone bring-up sketches for the LEDs and GPS (see [`examples/README.md`](examples/README.md)).
-- `test/` — reserved for PlatformIO unit tests.
 - `pcb/` — Autodesk EAGLE schematic and board files.
 - `images/` — clock-face artwork (SVG/XCF).
 
@@ -205,7 +211,10 @@ This is a [PlatformIO](https://platformio.org/) project. With the PlatformIO CLI
 pio run                 # build the firmware
 pio run --target upload # flash a connected ItsyBitsy M4
 pio device monitor      # open the serial monitor
+pio test -e native      # run the unit tests on this computer (no board needed)
 ```
+
+To see the clock without building one, open [`docs/simulator.html`](docs/simulator.html) in a browser.
 
 ## License
 

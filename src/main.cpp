@@ -1,406 +1,234 @@
+// Analog Binary Infinity Mirror Clock -- firmware.
+//
+// This file is only glue. Everything with behaviour worth testing lives in the
+// host-tested libraries under lib/:
+//
+//   abimc_time    Timekeeper (PPS-disciplined, leap-second-aware UTC), zones
+//   abimc_nmea    NMEA framing/parsing and GPS link supervision
+//   abimc_render  hand geometry, motion rules, colours -> one frame of pixels
+//   abimc_config  user settings
+//
+// What is left here: pins, the serial port, the PPS interrupt, FastLED, and the
+// loop that ties them together.
 #include <Arduino.h>
 #include <FastLED.h>
-#include <SPI.h>
-#include <TimeLib.h>
-#include <Timezone.h>
-#include <TinyGPS++.h>
 
 #define ABIMC_V_1_3
 
+#include <abimc_config.h>
+#include <abimc_nmea.h>
 #include <abimc_pcb.h>
 #include <abimc_render.h>
+#include <abimc_time.h>
 #include <xa1110.h>
 
 #define DEBUG
-//
-// Settings
-// LED Settings
-#define STRAND_1_PIXELS 144
-#define STRAND_1_OFFSET 0
-#define STRAND_1_MINUTES_PERIOD 2
-#define STRAND_1_HOURS_PERIOD 2
-#define STRAND_2_PIXELS 120
-#define STRAND_2_OFFSET 0
-#define STRAND_2_MINUTES_PERIOD 4
-#define STRAND_2_HOURS_PERIOD 4
-#define STRAND_3_PIXELS 96
-#define STRAND_3_OFFSET 0
-#define STRAND_3_MINUTES_PERIOD 8
-#define STRAND_3_HOURS_PERIOD 8
-#define STRAND_4_PIXELS 72
-#define STRAND_4_OFFSET 0
-#define STRAND_4_MINUTES_PERIOD 16
-#define STRAND_4_HOURS_PERIOD 16
-#define STRAND_5_PIXELS 48
-#define STRAND_5_OFFSET 0
-#define STRAND_5_MINUTES_PERIOD 32
-#define STRAND_5_HOURS_PERIOD 32
-#define STRAND_6_PIXELS 24
-#define STRAND_6_OFFSET 0
-#define STRAND_6_MINUTES_PERIOD 64
-#define STRAND_6_HOURS_PERIOD 0
 
-#define FRACTIONAL_BRIGHTNESS 256
-#define SECOND_HAND_WIDTH 11
-#define SECOND_HAND_PULSE_DURATION_MILLIS 500
-#define MINUTE_HAND_WIDTH 1
-#define HOUR_HAND_WIDTH 3
+// Display
 #define REFRESH_RATE_HZ 50
-#define SPECTRUM_CYCLE_PERIOD_SECONDS 8
 #define REFRESH_INTERVAL_MILLIS (1000 / REFRESH_RATE_HZ)
 
-// GPS Settings
+// GPS: one fix and one ZDA sentence every ten seconds is plenty -- the PPS edge
+// marks the seconds, the sentence only has to say which second it was.
 #define GPS_FIX_RATE PMTK_API_SET_FIX_CTL_100_MILLIHERTZ
 #define GPS_OUTPUT_RATE PMTK_SET_NMEA_UPDATE_100_MILLIHERTZ
 #define GPS_OUTPUT PMTK_SET_NMEA_OUTPUT_ZDA
 #define GPS_SERIAL_BAUD_RATE 115200
 #define GPS_SERIAL_BAUD_RATE_SENTENCE PMTK_SET_BAUD_115200
+// What the module talks after a power cycle (the baud command is not saved).
+#define GPS_SERIAL_DEFAULT_BAUD_RATE 9600
+#define GPS_BAUD_SWITCH_MILLIS 100
 
-// Computed values from settings
-// Offsets from the computed time.  Used to align the center of the hand with the center of the pixel.
-//
-#define SECOND_HAND_OFFSET (((1 - (SECOND_HAND_WIDTH)) * (FRACTIONAL_BRIGHTNESS - 1)) / 2)
-#define MINUTE_HAND_OFFSET (((1 - (MINUTE_HAND_WIDTH)) * (FRACTIONAL_BRIGHTNESS - 1)) / 2)
-#define HOUR_HAND_OFFSET (((1 - (HOUR_HAND_WIDTH)) * (FRACTIONAL_BRIGHTNESS - 1)) / 2)
+static const abimc::Config config = abimc::defaultConfig();
+static const abimc::TimeZone timeZone = abimc::timeZoneFor(config);
 
-#define STRAND_1_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_1_OFFSET))
-#define STRAND_1_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_1_OFFSET))
-#define STRAND_1_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_1_OFFSET))
-#define STRAND_2_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_2_OFFSET))
-#define STRAND_2_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_2_OFFSET))
-#define STRAND_2_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_2_OFFSET))
-#define STRAND_3_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_3_OFFSET))
-#define STRAND_3_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_3_OFFSET))
-#define STRAND_3_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_3_OFFSET))
-#define STRAND_4_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_4_OFFSET))
-#define STRAND_4_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_4_OFFSET))
-#define STRAND_4_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_4_OFFSET))
-#define STRAND_5_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_5_OFFSET))
-#define STRAND_5_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_5_OFFSET))
-#define STRAND_5_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_5_OFFSET))
-#define STRAND_6_SECOND_HAND_OFFSET ((SECOND_HAND_OFFSET) + (STRAND_6_OFFSET))
-#define STRAND_6_MINUTE_HAND_OFFSET ((MINUTE_HAND_OFFSET) + (STRAND_6_OFFSET))
-#define STRAND_6_HOUR_HAND_OFFSET ((HOUR_HAND_OFFSET) + (STRAND_6_OFFSET))
-
-#define MOD(a, b) ((((a) % (b)) + (b)) % (b))
-#define ST(offset, period, pixels, milli) (MOD((offset) + (milli) % (period) * (pixels) / (period), (pixels)))
-
-// Application starts here
-
-CRGB strand1[STRAND_1_PIXELS];  // Outermost
-CRGB strand2[STRAND_2_PIXELS];
-CRGB strand3[STRAND_3_PIXELS];
-CRGB strand4[STRAND_4_PIXELS];
-CRGB strand5[STRAND_5_PIXELS];
-CRGB strand6[STRAND_6_PIXELS];  // Innermost
-
-// Time Stuff
-TimeChangeRule EDT = {"EDT", Second, Sun, Mar, 2, -240};
-TimeChangeRule EST = {"EST", First, Sun, Nov, 2, -300};
-Timezone myTZ(EDT, EST);
-
-// GPS Stuff
-TinyGPSPlus gps;
-
-TinyGPSCustom zdaUtc(gps, "GNZDA", 1);
-TinyGPSCustom zdaDay(gps, "GNZDA", 2);
-TinyGPSCustom zdaMonth(gps, "GNZDA", 3);
-TinyGPSCustom zdaYear(gps, "GNZDA", 4);
-
-TinyGPSCustom pmtkResponseCode(gps, "PMTK001", 1);
-TinyGPSCustom pmtk667ActionFlag(gps, "PMTK001", 2);
-TinyGPSCustom pmtk667OldLeapSecondOffset(gps, "GNZDA", 5);
-TinyGPSCustom pmtk667CurrentUtcTimeOfWeekSeconds(gps, "GNZDA", 6);
-TinyGPSCustom pmtk667CurrentUtcWeekNumber(gps, "GNZDA", 7);
-TinyGPSCustom pmtk667LeapSecondUtcWeekNumber(gps, "GNZDA", 8);
-TinyGPSCustom pmtk667LeapSecondDayOfWeek(gps, "GNZDA", 9);
-TinyGPSCustom pmtk667NewLeapSecondOffset(gps, "GNZDA", 10);
-
-// These are shared between the PPS interrupt (pps()) and the main loop, so they
-// must be volatile to stop the compiler from caching stale copies in registers.
-// On this 32-bit MCU aligned word accesses are atomic, so individual reads are
-// safe; setClock() additionally snapshots the related pair under noInterrupts().
-volatile time_t currentMinute = 0;
-volatile time_t nextLeapMinute = 0;
-volatile int numberOfLeapSeconds = 0;
-volatile unsigned long ppsStartOfSecondMillis = 0;  // Used for drift calculation
-volatile unsigned long ppsStartOfMinuteMillis = 0;  // Used with currentMinute to get complete millisecond precision
-// time, accounting for leap seconds
-
-unsigned long secondsInMinute(time_t minute) {
-  return 60 + ((minute % 60) == (nextLeapMinute % 60) ? numberOfLeapSeconds : 0);
+static abimc::FaceSpec makeFaceSpec() {
+  abimc::FaceSpec spec = abimc::defaultFaceSpec();
+  spec.seconds = (abimc::SecondsMode)config.seconds;
+  return spec;
 }
 
-unsigned long secondsInCurrentHour() {
-  return 3600 + ((currentMinute % 3600) == (nextLeapMinute % 3600) ? numberOfLeapSeconds : 0);
+static abimc::Face face(makeFaceSpec());
+static abimc::NmeaReader nmea;
+static abimc::GpsLink gpsLink;
+
+// Shared with the PPS interrupt: only touch it with interrupts masked.
+static abimc::Timekeeper timekeeper;
+
+// One frame as rendered, and the same pixels as FastLED sends them. Ring 0
+// (strand 1, the outermost) comes first.
+static const int TOTAL_PIXELS = 144 + 120 + 96 + 72 + 48 + 24;
+static abimc::Rgb frame[TOTAL_PIXELS];
+static CRGB leds[TOTAL_PIXELS];
+
+#ifdef DEBUG
+static unsigned long debugRenderMicros = 0;
+static unsigned long debugRenderCount = 0;
+#endif
+
+static void pps() {
+  timekeeper.onPps(millis());
 }
 
-void pps() {
-  ppsStartOfSecondMillis = millis();
-  unsigned long currentSecond = (ppsStartOfSecondMillis - ppsStartOfMinuteMillis + 500) / 1000;
-  boolean minuteRollover = currentSecond == secondsInMinute(currentMinute);
-  if (minuteRollover) {
-    ppsStartOfMinuteMillis = ppsStartOfSecondMillis;
-    currentMinute = ((currentMinute / 60) + 1) * 60;
+static void sendGpsConfiguration() {
+  GPS_SERIAL.println(GPS_FIX_RATE);
+  GPS_SERIAL.println(GPS_OUTPUT_RATE);
+  GPS_SERIAL.println(GPS_OUTPUT);
+}
+
+// The module may be listening at its power-on baud rate: ask it there to switch
+// to ours, then carry on at ours. If it was already at our rate it just sees a
+// burst of noise, which the NMEA checksum throws away.
+static void recoverGps() {
+  GPS_SERIAL.flush();
+  GPS_SERIAL.end();
+  GPS_SERIAL.begin(GPS_SERIAL_DEFAULT_BAUD_RATE);
+  GPS_SERIAL.println(GPS_SERIAL_BAUD_RATE_SENTENCE);
+  GPS_SERIAL.flush();
+  GPS_SERIAL.end();
+  GPS_SERIAL.begin(GPS_SERIAL_BAUD_RATE);
+  // Give the module a moment to change speed before talking to it again. This
+  // stalls the display briefly, but only while it is flashing "no signal".
+  delay(GPS_BAUD_SWITCH_MILLIS);
+  sendGpsConfiguration();
+}
+
+static void handleSentence(const abimc::NmeaSentence& sentence) {
+  const uint32_t now = millis();
+  gpsLink.onSentence(now);
+
+  abimc::NmeaTime label;
+  const bool isTimeSentence = sentence.isType("ZDA") || sentence.isType("RMC");
+  if (isTimeSentence) {
+    gpsLink.onTimeSentence(now);
   }
-}
-
-void updateStrand(CRGB* strand,
-                  int width,
-                  int offset,
-                  int period,
-                  int pixels,
-                  unsigned long long millis,
-                  const CRGB& color) {
-  // Geometry (which pixels, and the sub-pixel fading of the leading/trailing
-  // edges) lives in the host-tested abimc_render library; here we just apply the
-  // colour with FastLED. Behaviour matches the original inline math.
-  abimc::HandContribution contributions[abimc::MAX_HAND_WIDTH + 1];
-  int count = abimc::computeHand(width, offset, period, pixels, millis, contributions);
-  for (int i = 0; i < count; i++) {
-    CRGB faded = color;
-    faded.fadeToBlackBy(contributions[i].fadeBy);
-    strand[contributions[i].index] += faded;
+  if (isTimeSentence && (abimc::parseZda(sentence, &label) || abimc::parseRmc(sentence, &label))) {
+    noInterrupts();
+    const bool reset = timekeeper.onTimeLabel(label.utcMinute, label.second, millis(), label.millis);
+    interrupts();
+#ifdef DEBUG
+    if (reset) {
+      Serial.println("Clock set from GPS");
+    }
+    if (debugRenderCount > 0) {
+      Serial.print("Average render+show time (us): ");
+      Serial.println(debugRenderMicros / debugRenderCount);
+      debugRenderMicros = 0;
+      debugRenderCount = 0;
+    }
+#else
+    (void)reset;
+#endif
+    return;
   }
-}
 
-void updateStrandSeconds(CRGB* strand,
-                         time_t displayTime,
-                         unsigned long millisSinceStartOfMinute,
-                         unsigned long millisSinceStartOfSecond,
-                         unsigned long millisSinceStartOfHour,
-                         int offset,
-                         int period,
-                         int pixels,
-                         const CHSV& color) {
-  CHSV secondHandRender[SECOND_HAND_WIDTH + 1];
-  for (auto& i : secondHandRender) {
-    i = color;
-  }
-  unsigned long secondHandDiameter = (SECOND_HAND_WIDTH - 1) * FRACTIONAL_BRIGHTNESS * millisSinceStartOfSecond /
-                                     (2 * SECOND_HAND_PULSE_DURATION_MILLIS);
-
-  unsigned long lowerIndex = ((SECOND_HAND_WIDTH - 1) * FRACTIONAL_BRIGHTNESS / 2 - secondHandDiameter);
-  unsigned long upperIndex = ((SECOND_HAND_WIDTH - 1) * FRACTIONAL_BRIGHTNESS / 2 + secondHandDiameter);
-  secondHandRender[lowerIndex / FRACTIONAL_BRIGHTNESS].value +=
-      FRACTIONAL_BRIGHTNESS - lowerIndex % FRACTIONAL_BRIGHTNESS;
-  secondHandRender[lowerIndex / FRACTIONAL_BRIGHTNESS + 1].value += lowerIndex % FRACTIONAL_BRIGHTNESS;
-  secondHandRender[upperIndex / FRACTIONAL_BRIGHTNESS].value +=
-      FRACTIONAL_BRIGHTNESS - upperIndex % FRACTIONAL_BRIGHTNESS;
-  secondHandRender[upperIndex / FRACTIONAL_BRIGHTNESS + 1].value += upperIndex % FRACTIONAL_BRIGHTNESS;
-  if ((millisSinceStartOfMinute / 1000) % 2 > 0) {
-    int secondHand = ST(offset, period * secondsInMinute(displayTime) * 1000, pixels, millisSinceStartOfHour);
-    for (int i = 0; i < SECOND_HAND_WIDTH + 1; i++) {
-      // Wrap around the ring like updateStrand() does; secondHand + i can run
-      // past the end of the strand otherwise.
-      strand[MOD(secondHand + i, pixels)] += secondHandRender[i];
+  abimc::UtcCorrection correction;
+  if (abimc::parseUtcCorrection(sentence, &correction)) {
+    noInterrupts();
+    const abimc::TimeSnapshot snapshot = timekeeper.snapshot(millis());
+    interrupts();
+    abimc::EpochSeconds effective;
+    int8_t delta;
+    if (snapshot.valid && abimc::pendingLeapSecond(correction, snapshot.utcMinute, &effective, &delta)) {
+      noInterrupts();
+      timekeeper.setPendingLeap(effective, delta);
+      interrupts();
+#ifdef DEBUG
+      Serial.println("Leap second scheduled");
+#endif
     }
   }
 }
 
-void setClock() {
-  // Take a consistent snapshot of the values the PPS interrupt updates. The
-  // interrupt writes currentMinute and ppsStartOfMinuteMillis together on a
-  // minute rollover, so copy them with interrupts disabled to avoid reading one
-  // of them from before the rollover and the other from after. millis() is read
-  // inside the same critical section so the "now" reference shares the same time
-  // base -- otherwise a rollover in the gap could make millisSinceStartOfMinute
-  // exceed 60s for a frame.
-  noInterrupts();
-  time_t snapshotMinute = currentMinute;
-  unsigned long displayStartOfMinuteMillis = ppsStartOfMinuteMillis;
-  unsigned long displayMillis = millis();
-  interrupts();
-
-  time_t displayTime = myTZ.toLocal(snapshotMinute);
-
-  // Determine hand positions
-  unsigned long millisSinceStartOfMinute = displayMillis - displayStartOfMinuteMillis;
-  unsigned long millisSinceStartOfSecond = millisSinceStartOfMinute % 1000;
-  (void)millisSinceStartOfSecond;  // consumed by the (currently disabled) seconds-hand render below
-  unsigned long millisSinceStartOfHour = (displayTime % 3600) * 1000 + millisSinceStartOfMinute;
-
-  // Determine color offset (PERIOD_IN_SECONDS * 1024 milliseconds / 256 colors in range)
-  uint8_t hueOffset = (displayMillis / (SPECTRUM_CYCLE_PERIOD_SECONDS * 4)) % 256;
-
-  // Strand 1
-  // start point of hand (minute) = 1/2 of brightness - 1/2 of width of hand + (millisSinceStartOfHour % millisInPeriod)
-  // / millisPerFractionalPixel
-
-  // Set hours on strands
-  unsigned long millisSinceStartOfDay = hour(displayTime) * secondsInCurrentHour() * 1000 + millisSinceStartOfHour;
-  // Not accurate if the current day has leap seconds.  Uses secondsInCurrentHour to handle creating an interval that
-  // matches the period of the current hour.
-  updateStrand(strand1, HOUR_HAND_WIDTH, STRAND_1_HOUR_HAND_OFFSET,
-               STRAND_1_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_1_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset, 255, 255));
-  updateStrand(strand2, HOUR_HAND_WIDTH, STRAND_2_HOUR_HAND_OFFSET,
-               STRAND_2_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_2_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset + 32, 255, 255));
-  updateStrand(strand3, HOUR_HAND_WIDTH, STRAND_3_HOUR_HAND_OFFSET,
-               STRAND_3_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_3_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset + 64, 255, 255));
-  updateStrand(strand4, HOUR_HAND_WIDTH, STRAND_4_HOUR_HAND_OFFSET,
-               STRAND_4_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_4_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset + 96, 255, 255));
-  updateStrand(strand5, HOUR_HAND_WIDTH, STRAND_5_HOUR_HAND_OFFSET,
-               STRAND_5_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_5_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset + 128, 255, 255));
-  updateStrand(strand6, HOUR_HAND_WIDTH, STRAND_6_HOUR_HAND_OFFSET,
-               STRAND_6_HOURS_PERIOD * secondsInCurrentHour() * 1000, STRAND_6_PIXELS, millisSinceStartOfDay,
-               CHSV(hueOffset + 160, 255, 255));
-
-  // Set minutes on strands
-  updateStrand(strand1, MINUTE_HAND_WIDTH, STRAND_1_MINUTE_HAND_OFFSET,
-               STRAND_1_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_1_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset + 160, 255, 255));
-  updateStrand(strand2, MINUTE_HAND_WIDTH, STRAND_2_MINUTE_HAND_OFFSET,
-               STRAND_2_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_2_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset + 192, 255, 255));
-  updateStrand(strand3, MINUTE_HAND_WIDTH, STRAND_3_MINUTE_HAND_OFFSET,
-               STRAND_3_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_3_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset + 224, 255, 255));
-  updateStrand(strand4, MINUTE_HAND_WIDTH, STRAND_4_MINUTE_HAND_OFFSET,
-               STRAND_4_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_4_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset, 255, 255));
-  updateStrand(strand5, MINUTE_HAND_WIDTH, STRAND_5_MINUTE_HAND_OFFSET,
-               STRAND_5_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_5_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset + 32, 255, 255));
-  updateStrand(strand6, MINUTE_HAND_WIDTH, STRAND_6_MINUTE_HAND_OFFSET,
-               STRAND_6_MINUTES_PERIOD * secondsInMinute(displayTime) * 1000, STRAND_6_PIXELS, millisSinceStartOfHour,
-               CHSV(hueOffset + 64, 255, 255));
-
-  //   // Set seconds on strands
-  //   if (millisSinceStartOfSecond < SECOND_HAND_PULSE_DURATION_MILLIS) {
-  //     updateStrandSeconds(strand1, displayTime, millisSinceStartOfMinute, millisSinceStartOfSecond,
-  //                         millisSinceStartOfHour, STRAND_1_SECOND_HAND_OFFSET, STRAND_1_MINUTES_PERIOD,
-  //                         STRAND_1_FRACTIONAL_PIXELS, CHSV(hueOffset + 96, 255, 255));
-  //     updateStrandSeconds(strand2, displayTime, millisSinceStartOfMinute, millisSinceStartOfSecond,
-  //                         millisSinceStartOfHour, STRAND_2_SECOND_HAND_OFFSET, STRAND_2_MINUTES_PERIOD,
-  //                         STRAND_2_FRACTIONAL_PIXELS, CHSV(hueOffset + 128, 255, 255));
-  //     updateStrandSeconds(strand3, displayTime, millisSinceStartOfMinute, millisSinceStartOfSecond,
-  //                         millisSinceStartOfHour, STRAND_3_SECOND_HAND_OFFSET, STRAND_3_MINUTES_PERIOD,
-  //                         STRAND_3_FRACTIONAL_PIXELS, CHSV(hueOffset + 160, 255, 255));
-  //     updateStrandSeconds(strand4, displayTime, millisSinceStartOfMinute, millisSinceStartOfSecond,
-  //                         millisSinceStartOfHour, STRAND_4_SECOND_HAND_OFFSET, STRAND_4_MINUTES_PERIOD,
-  //                         STRAND_4_FRACTIONAL_PIXELS, CHSV(hueOffset + 192, 255, 255));
-  //   }
+static void serviceGps() {
+  while (GPS_SERIAL.available()) {
+    if (nmea.feed((char)GPS_SERIAL.read())) {
+      handleSentence(nmea.sentence());
+    }
+  }
+  switch (gpsLink.poll(millis())) {
+    case abimc::GpsLink::kRecover:
+      recoverGps();
+      break;
+    case abimc::GpsLink::kConfigure:
+      sendGpsConfiguration();
+      break;
+    case abimc::GpsLink::kQueryLeap:
+      GPS_SERIAL.println(PMTK_GET_UTC_CORRECTION_DATA);
+      break;
+    case abimc::GpsLink::kNone:
+      break;
+  }
 }
 
-void set12oClock() {
-  uint8_t hueOffset = (millis() / (SPECTRUM_CYCLE_PERIOD_SECONDS * 4)) % 256;
-  strand1[STRAND_1_PIXELS - 1] = strand1[1] = strand4[0] = CHSV(hueOffset, 255, 255);
-  strand2[STRAND_2_PIXELS - 1] = strand2[1] = strand5[0] = CHSV(hueOffset + 32, 255, 255);
-  strand3[STRAND_3_PIXELS / 2 - 1] = strand3[STRAND_3_PIXELS / 2] = strand3[STRAND_3_PIXELS / 2 + 1] = strand6[0] =
-      CHSV(hueOffset + 64, 255, 255);
-  strand4[STRAND_4_PIXELS / 2 - 1] = strand4[STRAND_4_PIXELS / 2] = strand4[STRAND_4_PIXELS / 2 + 1] =
-      CHSV(hueOffset + 96, 255, 255);
-  strand5[STRAND_5_PIXELS - 1] = strand5[1] = CHSV(hueOffset + 128, 255, 255);
-  strand6[STRAND_6_PIXELS - 1] = strand6[1] = strand1[0] = CHSV(hueOffset + 160, 255, 255);
-  strand2[0] = CHSV(hueOffset + 192, 255, 255);
-  strand3[0] = CHSV(hueOffset + 224, 255, 255);
+// UTC offset for the current minute. Evaluating the daylight-saving rules means
+// a little calendar arithmetic, so do it once a minute rather than every frame.
+static int localOffsetMinutes(abimc::EpochSeconds utcMinute) {
+  static abimc::EpochSeconds cachedMinute = -1;
+  static int cachedOffset = 0;
+  if (utcMinute != cachedMinute) {
+    cachedMinute = utcMinute;
+    cachedOffset = abimc::offsetMinutesAt(timeZone, utcMinute);
+  }
+  return cachedOffset;
+}
+
+static void refreshDisplay() {
+  // Take a consistent look at the clock: the PPS interrupt updates it, and the
+  // millisecond counter must be read in the same breath.
+  noInterrupts();
+  const uint32_t now = millis();
+  timekeeper.maintain(now);
+  const abimc::TimeSnapshot snapshot = timekeeper.snapshot(now);
+  interrupts();
+
+  if (snapshot.valid) {
+    const int offset = localOffsetMinutes(snapshot.utcMinute);
+    face.renderTime(abimc::pacedMillisOfDay(snapshot, offset), now, frame);
+  } else {
+    // No time yet (or lost for too long): flash 12:00 like an unset VCR.
+    face.renderNoSignal(config.noSignalHour, now, frame);
+  }
+
+  for (int i = 0; i < TOTAL_PIXELS; i++) {
+    leds[i] = CRGB(frame[i].r, frame[i].g, frame[i].b);
+  }
+  FastLED.show();
 }
 
 void setup() {
-  FastLED.addLeds<APA102, STRAND_1_DATA_PIN, STRAND_1_CLOCK_PIN, BGR>(strand1, STRAND_1_PIXELS);
-  FastLED.addLeds<APA102, STRAND_2_DATA_PIN, STRAND_2_CLOCK_PIN, BGR>(strand2, STRAND_2_PIXELS);
-  FastLED.addLeds<APA102, STRAND_3_DATA_PIN, STRAND_3_CLOCK_PIN, BGR>(strand3, STRAND_3_PIXELS);
-  FastLED.addLeds<APA102, STRAND_4_DATA_PIN, STRAND_4_CLOCK_PIN, BGR>(strand4, STRAND_4_PIXELS);
-  FastLED.addLeds<APA102, STRAND_5_DATA_PIN, STRAND_5_CLOCK_PIN, BGR>(strand5, STRAND_5_PIXELS);
-  FastLED.addLeds<APA102, STRAND_6_DATA_PIN, STRAND_6_CLOCK_PIN, BGR>(strand6, STRAND_6_PIXELS);
+  // Each strand is its own FastLED controller over one slice of the frame.
+  FastLED.addLeds<APA102, STRAND_1_DATA_PIN, STRAND_1_CLOCK_PIN, BGR>(leds + face.ringStart(0), 144);
+  FastLED.addLeds<APA102, STRAND_2_DATA_PIN, STRAND_2_CLOCK_PIN, BGR>(leds + face.ringStart(1), 120);
+  FastLED.addLeds<APA102, STRAND_3_DATA_PIN, STRAND_3_CLOCK_PIN, BGR>(leds + face.ringStart(2), 96);
+  FastLED.addLeds<APA102, STRAND_4_DATA_PIN, STRAND_4_CLOCK_PIN, BGR>(leds + face.ringStart(3), 72);
+  FastLED.addLeds<APA102, STRAND_5_DATA_PIN, STRAND_5_CLOCK_PIN, BGR>(leds + face.ringStart(4), 48);
+  FastLED.addLeds<APA102, STRAND_6_DATA_PIN, STRAND_6_CLOCK_PIN, BGR>(leds + face.ringStart(5), 24);
+  FastLED.setBrightness(config.brightness);
+
+  // The GPS is brought up by serviceGps(): GpsLink notices the silence and
+  // asks for recoverGps(), and keeps asking until the module answers -- so it
+  // does not matter that the module boots more slowly than we do.
   GPS_SERIAL.begin(GPS_SERIAL_BAUD_RATE);
-  GPS_SERIAL.println(GPS_SERIAL_BAUD_RATE_SENTENCE);
-  GPS_SERIAL.println(GPS_FIX_RATE);
-  GPS_SERIAL.println(GPS_OUTPUT_RATE);
-  GPS_SERIAL.println(GPS_OUTPUT);
-  GPS_SERIAL.println();
   attachInterrupt(digitalPinToInterrupt(GPS_PPS_PIN), pps, RISING);
 #ifdef DEBUG
   Serial.begin(9600);
 #endif
 }
 
-// Refresh rate timing
-unsigned long startTimeMillis;
-unsigned long lastRefreshMillis;
-
-#ifdef DEBUG
-unsigned long debugRefreshSum = 0;
-unsigned long debugRefreshCount = 0;
-#endif
-
 void loop() {
-  startTimeMillis = millis();
-  if (startTimeMillis - lastRefreshMillis > REFRESH_INTERVAL_MILLIS) {
-    if (zdaUtc.isValid()) {
-      setClock();
-    } else if (startTimeMillis % 1024 < 512) {
-      set12oClock();
-    }
-
-    // Show
-    FastLED.show();
-
-    // Clear pixels
-    for (auto& i : strand1) {
-      i = CRGB::Black;
-    }
-    for (auto& i : strand2) {
-      i = CRGB::Black;
-    }
-    for (auto& i : strand3) {
-      i = CRGB::Black;
-    }
-    for (auto& i : strand4) {
-      i = CRGB::Black;
-    }
-    for (auto& i : strand5) {
-      i = CRGB::Black;
-    }
-    for (auto& i : strand6) {
-      i = CRGB::Black;
-    }
-
-    // Set next refresh (startTimeMillis + 16.67 = 60Hz, startTimeMillis + 10 = 100Hz)
-    lastRefreshMillis = startTimeMillis;
-
+  static uint32_t lastRefreshMillis = 0;
+  const uint32_t now = millis();
+  if (now - lastRefreshMillis >= REFRESH_INTERVAL_MILLIS) {
+    lastRefreshMillis = now;
 #ifdef DEBUG
-    debugRefreshSum += millis() - startTimeMillis;
-    debugRefreshCount++;
+    const unsigned long started = micros();
+#endif
+    refreshDisplay();
+#ifdef DEBUG
+    debugRenderMicros += micros() - started;
+    debugRenderCount++;
 #endif
   }
-  // Check for GPS updates
-  while (GPS_SERIAL.available()) {
-    gps.encode(GPS_SERIAL.read());
-  }
-  if (zdaUtc.isUpdated()) {
-    tmElements_t tm;
-    tm.Year = CalendarYrToTm(atoi(zdaYear.value()));
-    tm.Month = atoi(zdaMonth.value());
-    tm.Day = atoi(zdaDay.value());
-    char hr[2], min[2], sec[2], ms[3];
-    uint8_t seconds;
-    uint32_t milliseconds;
-    sscanf(zdaUtc.value(), "%2s%2s%2s.%3s", hr, min, sec, ms);
-    tm.Hour = atoi(hr);
-    tm.Minute = atoi(min);
-    seconds = atoi(sec);
-    milliseconds = atoi(ms) + zdaUtc.age() + (seconds * 1000);
-    tm.Second = 0;
-
-    time_t gpsMinute = makeTime(tm);
-    if (gpsMinute != currentMinute) {
-      currentMinute = gpsMinute;
-      if (seconds != (ppsStartOfSecondMillis - ppsStartOfMinuteMillis + 200) / 1000) {
-        ppsStartOfMinuteMillis = ppsStartOfSecondMillis - (seconds * 1000);
-      }
-    }
-#ifdef DEBUG
-    Serial.printf("Delay in ms: %d\n", millis() - ppsStartOfMinuteMillis - milliseconds);
-    Serial.printf("Display time in ms: %d.%03d\n", (debugRefreshSum * 1000 / debugRefreshCount) / 1000,
-                  (debugRefreshSum * 1000 / debugRefreshCount) % 1000);
-    debugRefreshSum = 0;
-    debugRefreshCount = 0;
-#endif
-  }
+  serviceGps();
 }

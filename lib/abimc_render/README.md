@@ -1,21 +1,23 @@
 # abimc_render
 
-Pure, framework-agnostic rendering math for the clock. No Arduino or FastLED
-dependency, so it builds and unit-tests on a host (`pio test -e native`).
+Pure, framework-agnostic rendering for the clock. No Arduino or FastLED
+dependency, so it builds and unit-tests on a host (`pio test -e native`) and
+compiles to WebAssembly for the simulator.
 
-Today it provides the hand-positioning geometry extracted from the firmware's
-original `updateStrand()`:
+It turns a time of day into the colour of every LED:
 
-- `abimc::mod(a, m)` — positive modulo (result always in `[0, m)`).
-- `abimc::computeHand(...)` — given a hand width, ring size, period and elapsed
-  time, returns the LEDs the hand lights and how much to fade the leading/
-  trailing pixels (`fadeBy`, matching FastLED's `fadeToBlackBy`). The firmware
-  applies the actual colour; this library only decides geometry and fade.
+- `computeHandAt()` / `computeHand()` — which LEDs a hand lights and how much to
+  fade its two edge LEDs, for smooth sub-pixel motion.
+- `cyclePhase()` — where a hand with a power-of-two period points within a
+  60-minute / 24-hour / 60-second cycle, including the catch-up that lands it on
+  the top of the ring as the cycle ends.
+- `slewToward()` — capped-speed motion, so a hand never jumps.
+- `hueToRgb()` / `blendOver()` — the colour wheel and hand stacking.
+- `Face` — all the hands on all six rings: `renderTime()` for the time,
+  `renderNoSignal()` for the unset flash. A `FaceSpec` describes the rings (LED
+  count, which LED is at the top, direction), hand widths, slew speed and
+  seconds display.
 
-The split keeps the testable integer math (positions, sub-pixel fading, ring
-wrap-around) separate from the FastLED colour application, and is where the
-planned renderer motion rules (capped-speed slewing, the 60-on-64 catch-up,
-leap-second pacing — see `ROADMAP.md`) will live.
-
-Sub-pixel resolution is controlled by `FRACTIONAL_BRIGHTNESS`, which must match
-the value used in `src/main.cpp`.
+The firmware copies the resulting `Rgb` buffer to its FastLED strands and does
+nothing else. See [`docs/DESIGN.md`](../../docs/DESIGN.md) for the rules these
+functions implement.
