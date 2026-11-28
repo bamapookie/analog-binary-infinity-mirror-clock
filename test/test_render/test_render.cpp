@@ -155,8 +155,9 @@ void test_cycle_phase_cut_off_before_the_bottom_runs_at_normal_speed(void) {
 }
 
 // For every hand of a family: starts at the top, never moves backwards within
-// the cycle, never moves faster than twice its normal speed, and is in the
-// lower half exactly when its bit of the count is set.
+// the cycle, never moves faster than twice its normal speed, and is past the
+// bottom (in the second half of its turn) exactly when its bit of the count is
+// set.
 static void checkFamily(uint64_t unit, uint64_t unitsPerCycle, int hands, uint64_t sampleStep) {
   const uint64_t cycle = unit * unitsPerCycle;
   for (int ring = 0; ring < hands; ring++) {

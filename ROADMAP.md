@@ -27,7 +27,7 @@ isn't lost again. Items are grouped into tracks; tracks can progress in parallel
   the hardware, so this is purely a design-choice principle. Avoid low-volume
   injection molding and anything that only pencils out at industrial quantities.
 
-## Track A — Repository & firmware hygiene (in progress)
+## Track A — Repository & firmware hygiene
 
 - [x] Remove EAGLE autosave/backup cruft and IDE files from version control.
 - [x] Fix the non-compiling `adafruit_strand_test` sketch and the duplicated
@@ -35,76 +35,51 @@ isn't lost again. Items are grouped into tracks; tracks can progress in parallel
 - [x] Move dev sketches out of `test/` (reserved for unit tests) into `examples/`.
 - [x] Add dual licensing (MIT firmware + CERN-OHL-S hardware).
 - [x] Add continuous integration that builds the firmware with PlatformIO.
-- [ ] Pin `lib_deps` versions for reproducible builds.
+- [ ] Pin `lib_deps` and platform versions for reproducible builds.
 - [ ] **Produce manufacturing outputs for the existing board** so it can be sent
       to a PCBA service without a home shop: export Gerbers + drill, an
       assembly-house BOM, and a centroid/pick-and-place (CPL) file from the EAGLE
       design, and check them into `pcb/`. (Needs EAGLE/CAD tooling; first step
       toward the outsource-fabrication principle.)
-- [ ] **Firmware correctness pass** (from the resurrection audit):
-  - [x] Mark ISR-shared globals `volatile` (`ppsStartOfSecondMillis`,
-        `ppsStartOfMinuteMillis`, `currentMinute`, `nextLeapMinute`,
-        `numberOfLeapSeconds`).
-  - [x] Fix the "torn read" guard in `setClock()` (replaced the self-comparison
-        with a `noInterrupts()` snapshot of the minute/start-of-minute pair).
-  - [x] Bound the array writes in `updateStrandSeconds()` (now wraps with `MOD`)
-        so the seconds feature is safe to re-enable.
-  - [ ] Actually populate `numberOfLeapSeconds` / `nextLeapMinute` from the parsed
-        GPS leap-second fields, or remove the dead parsing — today the leap-second
-        feature is wired up but never fed any data.
-  - [ ] Finish or remove the commented-out seconds "ripple" rendering.
-  - [x] Polish the VCR `12:00` flash for the no-signal state — reviewed; the loop
-        already blinks `set12oClock()` at ~1 Hz while GPS time is invalid, which is
-        the intended VCR behavior. No change needed beyond confirming it.
+- [x] **Firmware correctness pass** (from the resurrection audit): ISR-shared
+      state, the torn-read guard, out-of-bounds seconds rendering, the
+      never-fed leap-second bookkeeping and the half-written seconds ripple
+      are all resolved — the last two by the Track B rewrite.
 
-## Track B — Library extraction (next)
+## Track B — Library extraction (done, untested on hardware)
 
-Break the monolithic `main.cpp` into reusable, host-testable libraries. The key
-win is making the time and rendering logic framework-agnostic so it can be unit
-tested on a PC via `pio test`, turning `test/` into real tests.
+The monolithic `main.cpp` is now glue over four pure libraries, each unit tested
+on a PC with `pio test -e native`. [`docs/DESIGN.md`](docs/DESIGN.md) describes
+the behaviour they implement; the [simulator](docs/simulator.html) runs them in
+a browser.
 
-A `native` PlatformIO env plus a `test/test_render/` suite now exist, and CI runs
-`pio test -e native` on every push, so the host-test pipeline is live.
+- [x] `abimc_time` — civil calendar, time zones with daylight-saving rules, and
+      `Timekeeper`: a leap-second-aware, sub-second UTC clock disciplined by PPS
+      and labelled by whatever source is available (GPS today; NTP/RTC later).
+- [x] `abimc_nmea` — NMEA framing, ZDA/RMC time, PMTK667 leap-second data, and
+      `GpsLink`, which re-probes and reconfigures the module until it answers
+      (fixes the cold-start reset, issue #3).
+- [x] `abimc_render` — hand geometry, the catch-up rule, capped-speed slewing,
+      leap-second pacing, stacked hands, both seconds displays, the
+      configurable no-signal flash.
+- [x] `abimc_config` — settings model, stored form, provisional magnet mapping.
+- [x] `abimc_pcb` — unchanged; versioned per board revision.
 
-- `AbimcTimekeeper` — leap-second-aware, sub-second UTC clock with pluggable time
-  *sources* (PPS-disciplined GPS today; NTP/RTC later) behind one interface.
-- `abimc_render` — pure, FastLED-free rendering math. **Started:** the hand
-  geometry (`computeHand`: positions + sub-pixel leading/trailing fade + ring
-  wrap) is extracted from `updateStrand()` and unit tested on the host; the
-  firmware now calls it and only applies colour. **Still to move in:** the
-  per-ring binary-bit selection, the seconds "ripple", and the planned motion
-  rules (capped-speed slewing, 60-on-64 catch-up, leap-second pacing).
-- `AbimcConfig` — settings model (seconds on/off, timezone, custom-tz rules) plus
-  persistence. Back-end for the magnet UI below.
-- `abimc_pcb` — already a library; keep, versioned per board revision.
+Still open:
 
-### Renderer motion & display rules (planned)
-
-Concrete behaviors `AbimcRender` (and the no-signal display) must implement:
-
-- **Hands never jump.** Define a `MAX_HAND_SPEED` (always greater than the
-  fastest *normal* speed of the 1-minute hand) and, whenever a hand's target
-  position differs from where it is now, advance it toward the target at that
-  capped speed instead of snapping. This smooths out time corrections and the
-  catch-up below.
-- **60 minutes on a 64-"minute" ring.** The rings run on power-of-two periods
-  (…32, 64), so a 64-period ring only travels 60/64 of the way around in a real
-  hour and would sit ~4 minutes short of the top at the turn of the hour, when
-  all hands should point straight up. After such a hand passes the bottom of its
-  ring, speed it up slightly so it reaches the top exactly as the minutes roll
-  over to `:00`. (Verify whether the current `ST()`/period math already does
-  this — believed not yet implemented.) The same catch-up applies one level down
-  to the **seconds within a minute**: 60 seconds mapped onto a power-of-two
-  period second hand must likewise speed up after the bottom so it reaches the
-  top exactly as the second hand completes the minute.
-- **Leap-second pacing.** Conversely, during a minute that contains a leap second
-  the hands should move one second slower (or faster, for a removed second) so a
-  61- (or 59-) second minute still lands the hands correctly at the rollover.
-  This ties into wiring up `numberOfLeapSeconds` / `nextLeapMinute`.
-- **Timezone-aware no-signal flash.** The "no time acquired yet" flash is
-  normally `12:00` (VCR style), but it should depend on the active timezone /
-  custom profile: when the **Margaritaville** timezone is in effect, flash `17`
-  ("it's 5 o'clock somewhere") instead of `12`.
+- [ ] **Run it on the real clock.** Nothing in this track has been on hardware.
+      Things only hardware can answer: whether the GPS recovery sequence works
+      on the XA1110 as documented, the PMTK667 reply's exact scaling, how the
+      ripple and the stacked hands look through the mirror, and frame time at
+      50 Hz.
+- [ ] **Settle the open decisions** listed at the end of `docs/DESIGN.md`
+      (seconds display, the two hands that sweep at the hour, slew speed,
+      holdover, daylight magnet).
+- [ ] **Persist settings.** `abimc_config` produces a checked 10-byte blob;
+      choose where it lives (the ItsyBitsy's SPI flash, or FlashStorage) and add
+      a serial command to change it without reflashing.
+- [ ] **Custom profile.** The `North_America/Margaritaville` profile (flashing
+      17 instead of 12) is expressible as a `Config` but not yet defined.
 
 ## Track C — Hardware v2 (deferred; no hardware change yet)
 

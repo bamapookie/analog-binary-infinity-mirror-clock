@@ -292,7 +292,7 @@
       aria-label="Simulated clock face: six concentric LED rings with moving hands"></canvas>
     <p class="caption">
       Six rings of LEDs between two mirrors. Each lit LED repeats into the mirror, drawing a hand toward
-      the centre. Wide hands are hours, narrow hands are minutes. Up is 0, down is 1.
+      the centre. Wide hands are hours, narrow hands are minutes. Hands turn clockwise.
     </p>
   </div>
 
@@ -351,8 +351,9 @@
         </table>
       </div>
       <p class="hint">
-        A hand in the lower half of its ring is a 1. Each ring is worth twice the one outside it, and its
-        hand takes twice as long to go round, so the hands also show how far along each bit is.
+        A hand's bit is the last mark it passed: 0 at the top, 1 at the bottom. So a hand on the right
+        reads 0 and a hand on the left reads 1. Each ring is worth twice the one outside it, and its hand
+        takes twice as long to go round.
       </p>
     </section>
 
@@ -558,8 +559,8 @@
         ctx.stroke();
       }
       ctx.beginPath();
-      ctx.moveTo(-g.outer * 1.04, 0);
-      ctx.lineTo(g.outer * 1.04, 0);
+      ctx.moveTo(0, -g.outer * 1.04);  // right of this line reads 0, left reads 1
+      ctx.lineTo(0, g.outer * 1.04);
       ctx.stroke();
       ctx.fillStyle = "rgba(200, 210, 230, 0.55)";
       ctx.font = "500 " + Math.round(g.size * 0.034) + "px 'IBM Plex Mono', ui-monospace, monospace";

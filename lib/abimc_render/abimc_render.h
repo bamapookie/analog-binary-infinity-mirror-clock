@@ -84,8 +84,8 @@ const Turn kHalfTurn = 0x80000000UL;
 // revolution of each cycle is cut short. To keep the clock readable -- every
 // hand pointing straight up at the top of the hour -- the hand runs at its
 // normal speed until it passes the bottom of that final revolution, then
-// speeds up just enough to reach the top exactly as the cycle ends. Its
-// "which half am I in" reading is never disturbed.
+// speeds up just enough to reach the top exactly as the cycle ends. Whether it
+// has passed the bottom yet -- its binary reading -- is never disturbed.
 //
 // If the final revolution is cut off at or before the bottom there is nothing
 // to speed up: the hand ends the cycle part-way round and the next cycle starts
